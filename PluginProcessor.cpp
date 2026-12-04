@@ -6,6 +6,14 @@ ChordGeneratorProcessor::ChordGeneratorProcessor()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true))
 {
+    addParameter(keyRoot = new juce::AudioParameterChoice("keyRoot", "Key Root",
+                                                          juce::StringArray{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"},
+                                                          0));
+
+    addParameter(keyQuality = new juce::AudioParameterChoice("keyQuality", "Key Quality",
+                                                             juce::StringArray{"Major", "Minor"},
+                                                             0));
+
     addParameter(chordType = new juce::AudioParameterChoice("chordType", "Chord Type",
                                                             juce::StringArray{"Analyze Input", "Major", "Minor", "Dominant 7", "Major 7", "Minor 7"},
                                                             0));
@@ -96,6 +104,42 @@ bool ChordGeneratorProcessor::isMajorThird(int interval)
     return (interval % 12) == 4;
 }
 
+juce::String ChordGeneratorProcessor::getNoteName(int midiNote)
+{
+    const char *noteNames[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    return juce::String(noteNames[midiNote % 12]);
+}
+
+int ChordGeneratorProcessor::quantizeToKey(int note)
+{
+    int keyRootNote = keyRoot->getIndex(); // 0-11 for C-B
+    bool isMajorKey = keyQuality->getIndex() == 0;
+
+    // Major scale intervals: 0, 2, 4, 5, 7, 9, 11
+    // Minor scale intervals: 0, 2, 3, 5, 7, 8, 10
+    std::vector<int> scaleIntervals = isMajorKey ? std::vector<int>{0, 2, 4, 5, 7, 9, 11} : std::vector<int>{0, 2, 3, 5, 7, 8, 10};
+
+    int octave = note / 12;
+    int chromaticNote = note % 12;
+    int relativeNote = (chromaticNote - keyRootNote + 12) % 12;
+
+    // Find closest scale degree
+    int closestInterval = scaleIntervals[0];
+    int minDistance = std::abs(relativeNote - closestInterval);
+
+    for (int interval : scaleIntervals)
+    {
+        int distance = std::abs(relativeNote - interval);
+        if (distance < minDistance)
+        {
+            minDistance = distance;
+            closestInterval = interval;
+        }
+    }
+
+    return octave * 12 + ((keyRootNote + closestInterval) % 12);
+}
+
 int ChordGeneratorProcessor::findRoot(const std::vector<int> &notes)
 {
     if (notes.empty())
@@ -111,15 +155,72 @@ int ChordGeneratorProcessor::findRoot(const std::vector<int> &notes)
     return lowest;
 }
 
+juce::String ChordGeneratorProcessor::detectChordName(const std::vector<int> &notes)
+{
+    if (notes.empty())
+        return "None";
+
+    int root = findRoot(notes);
+    juce::String rootName = getNoteName(root);
+
+    // Normalize to intervals
+    std::set<int> intervals;
+    for (int note : notes)
+    {
+        int interval = (note - root) % 12;
+        if (interval < 0)
+            interval += 12;
+        intervals.insert(interval);
+    }
+
+    bool hasMinorThird = intervals.count(3) > 0;
+    bool hasMajorThird = intervals.count(4) > 0;
+    bool hasFifth = intervals.count(7) > 0;
+    bool hasMinorSeventh = intervals.count(10) > 0;
+    bool hasMajorSeventh = intervals.count(11) > 0;
+    bool hasNinth = intervals.count(2) > 0;
+
+    juce::String chordName = rootName;
+
+    if (hasMinorThird)
+    {
+        chordName += "m";
+        if (hasMajorSeventh)
+            chordName += "maj7";
+        else if (hasMinorSeventh)
+            chordName += "7";
+    }
+    else if (hasMajorThird)
+    {
+        if (hasMajorSeventh)
+            chordName += "maj7";
+        else if (hasMinorSeventh)
+            chordName += "7";
+    }
+
+    if (hasNinth && intervals.size() > 3)
+        chordName += "add9";
+
+    return chordName;
+}
+
 std::vector<int> ChordGeneratorProcessor::analyzeAndGenerateChord(const std::vector<int> &inputNotes)
 {
     std::vector<int> chordNotes;
 
     if (inputNotes.empty())
+    {
+        detectedChord = "None";
+        generatedChord = "None";
         return chordNotes;
+    }
 
-    // Find root note
-    int root = findRoot(inputNotes);
+    // Find and quantize root note to key
+    int rawRoot = findRoot(inputNotes);
+    int root = quantizeToKey(rawRoot);
+
+    // Detect input chord
+    detectedChord = detectChordName(inputNotes);
 
     // Normalize input notes to intervals from root
     std::set<int> intervals;
@@ -187,80 +288,65 @@ std::vector<int> ChordGeneratorProcessor::analyzeAndGenerateChord(const std::vec
         targetIntervals.push_back(14); // 9th (octave + 2)
     }
 
+    // Filter intervals based on note toggles
+    std::vector<int> filteredIntervals;
+    for (int interval : targetIntervals)
+    {
+        if ((interval == 0 && *includeRoot) ||
+            ((interval == 3 || interval == 4) && *includeThird) ||
+            (interval == 7 && *includeFifth) ||
+            ((interval == 10 || interval == 11) && *includeSeventh) ||
+            (interval == 14 && *includeNinth))
+        {
+            filteredIntervals.push_back(interval);
+        }
+    }
+
     // Apply voicing
     int voicingType = voicing->getIndex();
 
     if (voicingType == 0) // Close voicing
     {
-        for (int interval : targetIntervals)
+        for (int interval : filteredIntervals)
         {
-            if ((interval == 0 && *includeRoot) ||
-                ((interval == 3 || interval == 4) && *includeThird) ||
-                (interval == 7 && *includeFifth) ||
-                ((interval == 10 || interval == 11) && *includeSeventh) ||
-                (interval == 14 && *includeNinth))
-            {
-                chordNotes.push_back(root + interval);
-            }
+            chordNotes.push_back(root + interval);
         }
     }
     else if (voicingType == 1) // Open voicing (add octave to some notes)
     {
-        for (size_t i = 0; i < targetIntervals.size(); ++i)
+        for (size_t i = 0; i < filteredIntervals.size(); ++i)
         {
-            int interval = targetIntervals[i];
+            int interval = filteredIntervals[i];
             int octaveShift = (i % 2 == 1) ? 12 : 0; // Alternate octaves
-
-            if ((interval == 0 && *includeRoot) ||
-                ((interval == 3 || interval == 4) && *includeThird) ||
-                (interval == 7 && *includeFifth) ||
-                ((interval == 10 || interval == 11) && *includeSeventh) ||
-                (interval == 14 && *includeNinth))
-            {
-                chordNotes.push_back(root + interval + octaveShift);
-            }
+            chordNotes.push_back(root + interval + octaveShift);
         }
     }
-    else if (voicingType == 2) // Drop 2 (drop second highest note by octave)
+    else if (voicingType == 2) // Drop 2
     {
-        std::vector<int> tempNotes;
-        for (int interval : targetIntervals)
+        for (int interval : filteredIntervals)
         {
-            if ((interval == 0 && *includeRoot) ||
-                ((interval == 3 || interval == 4) && *includeThird) ||
-                (interval == 7 && *includeFifth) ||
-                ((interval == 10 || interval == 11) && *includeSeventh) ||
-                (interval == 14 && *includeNinth))
-            {
-                tempNotes.push_back(root + interval);
-            }
+            chordNotes.push_back(root + interval);
         }
 
-        if (tempNotes.size() >= 2)
+        if (chordNotes.size() >= 2)
         {
-            int secondHighest = tempNotes[tempNotes.size() - 2];
-            tempNotes[tempNotes.size() - 2] = secondHighest - 12;
+            int secondHighest = chordNotes[chordNotes.size() - 2];
+            chordNotes[chordNotes.size() - 2] = secondHighest - 12;
         }
-
-        chordNotes = tempNotes;
     }
-    else if (voicingType == 3) // Spread (wide voicing)
+    else if (voicingType == 3) // Spread
     {
-        for (size_t i = 0; i < targetIntervals.size(); ++i)
+        for (size_t i = 0; i < filteredIntervals.size(); ++i)
         {
-            int interval = targetIntervals[i];
-            int octaveShift = (i / 2) * 12; // Spread across octaves
-
-            if ((interval == 0 && *includeRoot) ||
-                ((interval == 3 || interval == 4) && *includeThird) ||
-                (interval == 7 && *includeFifth) ||
-                ((interval == 10 || interval == 11) && *includeSeventh) ||
-                (interval == 14 && *includeNinth))
-            {
-                chordNotes.push_back(root + interval + octaveShift);
-            }
+            int interval = filteredIntervals[i];
+            int octaveShift = (i / 2) * 12;
+            chordNotes.push_back(root + interval + octaveShift);
         }
     }
+
+    // Generate chord name for display
+    std::vector<int> tempNotes = chordNotes;
+    generatedChord = detectChordName(tempNotes);
 
     return chordNotes;
 }
@@ -270,6 +356,7 @@ void ChordGeneratorProcessor::processBlock(juce::AudioBuffer<float> &buffer, juc
     buffer.clear();
 
     juce::MidiBuffer processedMidi;
+    std::vector<int> newGeneratedNotes;
 
     // Track note on/off events
     for (const auto metadata : midiMessages)
@@ -290,20 +377,8 @@ void ChordGeneratorProcessor::processBlock(juce::AudioBuffer<float> &buffer, juc
             for (const auto &n : currentlyPlayingNotes)
                 inputNotes.push_back(n.noteNumber);
 
-            // Turn off previously generated notes
-            for (int oldNote : generatedNotes)
-            {
-                processedMidi.addEvent(juce::MidiMessage::noteOff(1, oldNote), samplePos);
-            }
-
             // Generate new chord
-            generatedNotes = analyzeAndGenerateChord(inputNotes);
-
-            // Send all chord notes
-            for (int chordNote : generatedNotes)
-            {
-                processedMidi.addEvent(juce::MidiMessage::noteOn(1, chordNote, (juce::uint8)note.velocity), samplePos);
-            }
+            newGeneratedNotes = analyzeAndGenerateChord(inputNotes);
         }
         else if (message.isNoteOff())
         {
@@ -315,14 +390,12 @@ void ChordGeneratorProcessor::processBlock(juce::AudioBuffer<float> &buffer, juc
                                { return n.noteNumber == noteToRemove; }),
                 currentlyPlayingNotes.end());
 
-            // If all notes released, turn off generated notes
+            // If all notes released, clear
             if (currentlyPlayingNotes.empty())
             {
-                for (int chordNote : generatedNotes)
-                {
-                    processedMidi.addEvent(juce::MidiMessage::noteOff(1, chordNote), samplePos);
-                }
-                generatedNotes.clear();
+                newGeneratedNotes.clear();
+                detectedChord = "None";
+                generatedChord = "None";
             }
             else
             {
@@ -331,21 +404,7 @@ void ChordGeneratorProcessor::processBlock(juce::AudioBuffer<float> &buffer, juc
                 for (const auto &n : currentlyPlayingNotes)
                     inputNotes.push_back(n.noteNumber);
 
-                // Turn off old notes
-                for (int oldNote : generatedNotes)
-                {
-                    processedMidi.addEvent(juce::MidiMessage::noteOff(1, oldNote), samplePos);
-                }
-
-                // Generate new chord
-                generatedNotes = analyzeAndGenerateChord(inputNotes);
-
-                // Send new chord notes
-                for (int chordNote : generatedNotes)
-                {
-                    int velocity = currentlyPlayingNotes.empty() ? 100 : currentlyPlayingNotes[0].velocity;
-                    processedMidi.addEvent(juce::MidiMessage::noteOn(1, chordNote, (juce::uint8)velocity), samplePos);
-                }
+                newGeneratedNotes = analyzeAndGenerateChord(inputNotes);
             }
         }
         else
@@ -354,6 +413,31 @@ void ChordGeneratorProcessor::processBlock(juce::AudioBuffer<float> &buffer, juc
             processedMidi.addEvent(message, samplePos);
         }
     }
+
+    // Now handle note changes - turn off old notes, turn on new ones
+    // This prevents glitches by ensuring clean transitions
+    int samplePos = 0;
+
+    // Turn off notes that are no longer in the new chord
+    for (int oldNote : generatedNotes)
+    {
+        if (std::find(newGeneratedNotes.begin(), newGeneratedNotes.end(), oldNote) == newGeneratedNotes.end())
+        {
+            processedMidi.addEvent(juce::MidiMessage::noteOff(1, oldNote), samplePos);
+        }
+    }
+
+    // Turn on notes that are new
+    for (int newNote : newGeneratedNotes)
+    {
+        if (std::find(generatedNotes.begin(), generatedNotes.end(), newNote) == generatedNotes.end())
+        {
+            int velocity = currentlyPlayingNotes.empty() ? 100 : currentlyPlayingNotes[0].velocity;
+            processedMidi.addEvent(juce::MidiMessage::noteOn(1, newNote, (juce::uint8)velocity), samplePos);
+        }
+    }
+
+    generatedNotes = newGeneratedNotes;
 
     midiMessages.swapWith(processedMidi);
 }
@@ -372,6 +456,8 @@ void ChordGeneratorProcessor::getStateInformation(juce::MemoryBlock &destData)
 {
     juce::MemoryOutputStream stream(destData, true);
 
+    stream.writeInt(keyRoot->getIndex());
+    stream.writeInt(keyQuality->getIndex());
     stream.writeInt(chordType->getIndex());
     stream.writeBool(*includeRoot);
     stream.writeBool(*includeThird);
@@ -385,6 +471,8 @@ void ChordGeneratorProcessor::setStateInformation(const void *data, int sizeInBy
 {
     juce::MemoryInputStream stream(data, static_cast<size_t>(sizeInBytes), false);
 
+    *keyRoot = stream.readInt();
+    *keyQuality = stream.readInt();
     *chordType = stream.readInt();
     *includeRoot = stream.readBool();
     *includeThird = stream.readBool();

@@ -4,7 +4,45 @@
 ChordGeneratorEditor::ChordGeneratorEditor(ChordGeneratorProcessor &p)
     : AudioProcessorEditor(&p), audioProcessor(p)
 {
-  setSize(500, 400);
+  setSize(500, 500);
+
+  // Key Root Selector
+  keyRootLabel.setText("Key", juce::dontSendNotification);
+  keyRootLabel.setJustificationType(juce::Justification::centredLeft);
+  addAndMakeVisible(keyRootLabel);
+
+  keyRootBox.addItem("C", 1);
+  keyRootBox.addItem("C#", 2);
+  keyRootBox.addItem("D", 3);
+  keyRootBox.addItem("D#", 4);
+  keyRootBox.addItem("E", 5);
+  keyRootBox.addItem("F", 6);
+  keyRootBox.addItem("F#", 7);
+  keyRootBox.addItem("G", 8);
+  keyRootBox.addItem("G#", 9);
+  keyRootBox.addItem("A", 10);
+  keyRootBox.addItem("A#", 11);
+  keyRootBox.addItem("B", 12);
+  keyRootBox.setSelectedId(audioProcessor.keyRoot->getIndex() + 1);
+  keyRootBox.onChange = [this]
+  {
+    *audioProcessor.keyRoot = keyRootBox.getSelectedId() - 1;
+  };
+  addAndMakeVisible(keyRootBox);
+
+  // Key Quality Selector
+  keyQualityLabel.setText("Quality", juce::dontSendNotification);
+  keyQualityLabel.setJustificationType(juce::Justification::centredLeft);
+  addAndMakeVisible(keyQualityLabel);
+
+  keyQualityBox.addItem("Major", 1);
+  keyQualityBox.addItem("Minor", 2);
+  keyQualityBox.setSelectedId(audioProcessor.keyQuality->getIndex() + 1);
+  keyQualityBox.onChange = [this]
+  {
+    *audioProcessor.keyQuality = keyQualityBox.getSelectedId() - 1;
+  };
+  addAndMakeVisible(keyQualityBox);
 
   // Chord Type Selector
   chordTypeLabel.setText("Chord Type", juce::dontSendNotification);
@@ -80,10 +118,31 @@ ChordGeneratorEditor::ChordGeneratorEditor(ChordGeneratorProcessor &p)
     *audioProcessor.voicing = voicingBox.getSelectedId() - 1;
   };
   addAndMakeVisible(voicingBox);
+
+  // Chord Display Labels
+  detectedChordLabel.setText("Input: None", juce::dontSendNotification);
+  detectedChordLabel.setJustificationType(juce::Justification::centred);
+  detectedChordLabel.setFont(juce::Font(20.0f, juce::Font::bold));
+  addAndMakeVisible(detectedChordLabel);
+
+  generatedChordLabel.setText("Output: None", juce::dontSendNotification);
+  generatedChordLabel.setJustificationType(juce::Justification::centred);
+  generatedChordLabel.setFont(juce::Font(20.0f, juce::Font::bold));
+  addAndMakeVisible(generatedChordLabel);
+
+  // Start timer to update chord display
+  startTimerHz(30);
 }
 
 ChordGeneratorEditor::~ChordGeneratorEditor()
 {
+  stopTimer();
+}
+
+void ChordGeneratorEditor::timerCallback()
+{
+  detectedChordLabel.setText("Input: " + audioProcessor.getDetectedChord(), juce::dontSendNotification);
+  generatedChordLabel.setText("Output: " + audioProcessor.getGeneratedChord(), juce::dontSendNotification);
 }
 
 void ChordGeneratorEditor::paint(juce::Graphics &g)
@@ -101,6 +160,24 @@ void ChordGeneratorEditor::resized()
   auto area = getLocalBounds().reduced(20);
   area.removeFromTop(50); // Title space
 
+  area.removeFromTop(10); // Spacing
+
+  // Chord Display
+  auto displayArea = area.removeFromTop(70);
+  detectedChordLabel.setBounds(displayArea.removeFromTop(30));
+  displayArea.removeFromTop(10);
+  generatedChordLabel.setBounds(displayArea.removeFromTop(30));
+
+  area.removeFromTop(20); // Spacing
+
+  // Key Selection
+  auto keyArea = area.removeFromTop(30);
+  keyRootLabel.setBounds(keyArea.removeFromLeft(50));
+  keyRootBox.setBounds(keyArea.removeFromLeft(80));
+  keyArea.removeFromLeft(20);
+  keyQualityLabel.setBounds(keyArea.removeFromLeft(60));
+  keyQualityBox.setBounds(keyArea.removeFromLeft(100));
+
   area.removeFromTop(20); // Spacing
 
   // Chord Type
@@ -112,9 +189,6 @@ void ChordGeneratorEditor::resized()
 
   // Note toggles section
   auto toggleArea = area.removeFromTop(120);
-  auto labelArea = toggleArea.removeFromTop(25);
-
-  juce::Font labelFont(16.0f, juce::Font::bold);
 
   auto toggleWidth = 80;
   auto toggleHeight = 25;

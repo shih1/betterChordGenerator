@@ -32,6 +32,8 @@ public:
     void setStateInformation(const void *data, int sizeInBytes) override;
 
     // Parameters
+    juce::AudioParameterChoice *keyRoot;
+    juce::AudioParameterChoice *keyQuality;
     juce::AudioParameterChoice *chordType;
     juce::AudioParameterBool *includeRoot;
     juce::AudioParameterBool *includeThird;
@@ -39,6 +41,10 @@ public:
     juce::AudioParameterBool *includeSeventh;
     juce::AudioParameterBool *includeNinth;
     juce::AudioParameterChoice *voicing;
+
+    // Chord detection info
+    juce::String getDetectedChord() const { return detectedChord; }
+    juce::String getGeneratedChord() const { return generatedChord; }
 
 private:
     struct ActiveNote
@@ -50,9 +56,14 @@ private:
 
     std::vector<ActiveNote> currentlyPlayingNotes;
     std::vector<int> generatedNotes;
+    juce::String detectedChord;
+    juce::String generatedChord;
 
     std::vector<int> analyzeAndGenerateChord(const std::vector<int> &inputNotes);
     int findRoot(const std::vector<int> &notes);
+    int quantizeToKey(int note);
+    juce::String detectChordName(const std::vector<int> &notes);
+    juce::String getNoteName(int midiNote);
     bool isMinorThird(int interval);
     bool isMajorThird(int interval);
 
